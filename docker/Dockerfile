@@ -70,3 +70,9 @@ WORKDIR /data
 ENTRYPOINT ["pandoc"]
 CMD ["--help"]
 # docker run --rm -v "$PWD":/data pandoc resume.md -o resume.pdf
+
+
+FROM base AS antigravity
+RUN curl -fsSL https://antigravity.google/cli/install.sh | bash
+WORKDIR /workspace
+ENTRYPOINT ["agy"]
