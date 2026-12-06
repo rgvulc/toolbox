@@ -9,3 +9,6 @@ docker build --target ollama -t ollama .
 
 echo "Building pandoc image..."
 docker build --target pandoc -t pandoc .
+
+echo "Building antigravity image..."
+docker build --target antigravity -t antigravity .
