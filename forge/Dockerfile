@@ -1,7 +1,14 @@
 FROM fedora:45
 
+ARG FORGEJO_UID
+ARG FORGEJO_GID
+# Below line will fail if args are not explictly passed in
+RUN test -n "$FORGEJO_UID" && test -n "$FORGEJO_GID"
+
 RUN dnf install -y forgejo git \
     && dnf clean all \
+    && groupmod -g ${GID} forgejo \
+    && usermod -u ${UID} -g ${GID} forgejo \
     && mkdir -p /data/custom \
     && chown -R forgejo:forgejo /data
 
