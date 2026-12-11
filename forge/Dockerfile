@@ -7,8 +7,8 @@ RUN test -n "$FORGEJO_UID" && test -n "$FORGEJO_GID"
 
 RUN dnf install -y forgejo git \
     && dnf clean all \
-    && groupmod -g ${GID} forgejo \
-    && usermod -u ${UID} -g ${GID} forgejo \
+    && groupmod -g "${FORGEJO_GID}" forgejo \
+    && usermod -u "${FORGEJO_UID}" -g "${FORGEJO_GID}" forgejo \
     && mkdir -p /data/custom \
     && chown -R forgejo:forgejo /data
 
