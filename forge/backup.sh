@@ -1,9 +1,8 @@
- #!/usr/bin/env bash
+#!/usr/bin/env bash
 set -euo pipefail
 
-FORGEJO_CONTAINER="forgejo"
-FORGEJO_IMAGE="forgejo-fedora:latest"
-BACKUP_DIR="$(pwd)/backups"
+#load common variable definitions: FORGEJO_CONTAINER, FORGEJO_IMAGE, FORGEJO_VOLUME, BACKUP_DIR
+source "$(dirname "$0")/config.env" 
 TIMESTAMP="$(date +"%Y-%m-%d_%H-%M-%S")"
 ARCHIVE="${BACKUP_DIR}/forgejo-backup-${TIMESTAMP}.tar.gz"
 TMP_ARCHIVE="${ARCHIVE}.tmp"
@@ -24,7 +23,7 @@ if [ "$WAS_RUNNING" = "true" ]; then
 fi
 
 docker run --rm \
-    --mount type=volume,source=forgejo-data,target=/data,readonly \
+    --mount type=volume,source="$FORGEJO_VOLUME",target=/data,readonly \
     "$FORGEJO_IMAGE" \
     tar -czf - -C /data . \
     > "$TMP_ARCHIVE"
