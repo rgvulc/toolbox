@@ -1,0 +1,9 @@
+To update images in container (assume container is called forgejo, and folder containing the five icons is forgejo-icons-v3):
+
+docker cp forgejo-icons-v3/. forgejo:/data/custom/public/assets/img/
+docker exec -u root forgejo chown -R 999:999 /data/custom/public/assets/img
+docker restart forgejo
+
+This assumes that the id and gid of forgejo use is 999, and the folder /data/custom/public/assets/img already exists. If either of those aren't true, update accordingly.
+
+Favicons don't get updated easily, so may need to quick safari and then run "rm -rf ~/Library/Safari/Favicon\ Cache/*" to see it change. Also CMD+R to force refresh.
