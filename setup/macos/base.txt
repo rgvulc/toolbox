@@ -18,3 +18,4 @@ brew analytics off
 # CMake
 brew install cmake
 brew install ninja
+brew install git-lfs
