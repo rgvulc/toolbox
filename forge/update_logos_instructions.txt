@@ -7,3 +7,47 @@ docker restart forgejo
 This assumes that the id and gid of forgejo use is 999, and the folder /data/custom/public/assets/img already exists. If either of those aren't true, update accordingly.
 
 Favicons don't get updated easily, so may need to quick safari and then run "rm -rf ~/Library/Safari/Favicon\ Cache/*" to see it change. Also CMD+R to force refresh.
+
+Also, you can exec into the container and run 
+
+mkdir -p /data/custom/templates/custom
+
+and then do vi /data/custom/templates/custom/header.tmpl
+
+and add contents to inject overrides for themeing, e.g. to change the colors for everything can add: 
+
+<style>
+  :root {
+    --color-primary: #01ab52 !important;
+    --color-accent: var(--color-primary) !important;
+
+    --color-primary-light-1: color-mix(in srgb, var(--color-primary), white 15%) !important;
+    --color-primary-light-2: color-mix(in srgb, var(--color-primary), white 30%) !important;
+    --color-primary-light-3: color-mix(in srgb, var(--color-primary), white 45%) !important;
+    --color-primary-light-4: color-mix(in srgb, var(--color-primary), white 60%) !important;
+    --color-primary-light-5: color-mix(in srgb, var(--color-primary), white 75%) !important;
+    --color-primary-light-6: color-mix(in srgb, var(--color-primary), white 85%) !important;
+    --color-primary-light-7: color-mix(in srgb, var(--color-primary), white 92%) !important;
+
+    --color-primary-dark-1: color-mix(in srgb, var(--color-primary), black 15%) !important;
+    --color-primary-dark-2: color-mix(in srgb, var(--color-primary), black 30%) !important;
+    --color-primary-dark-3: color-mix(in srgb, var(--color-primary), black 45%) !important;
+    --color-primary-dark-4: color-mix(in srgb, var(--color-primary), black 60%) !important;
+    --color-primary-dark-5: color-mix(in srgb, var(--color-primary), black 75%) !important;
+    --color-primary-dark-6: color-mix(in srgb, var(--color-primary), black 85%) !important;
+    --color-primary-dark-7: color-mix(in srgb, var(--color-primary), black 92%) !important;
+
+    --color-primary-alpha-10: color-mix(in srgb, var(--color-primary) 10%, transparent) !important;
+    --color-primary-alpha-20: color-mix(in srgb, var(--color-primary) 20%, transparent) !important;
+    --color-primary-alpha-30: color-mix(in srgb, var(--color-primary) 30%, transparent) !important;
+    --color-primary-alpha-40: color-mix(in srgb, var(--color-primary) 40%, transparent) !important;
+    --color-primary-alpha-50: color-mix(in srgb, var(--color-primary) 50%, transparent) !important;
+    --color-primary-alpha-60: color-mix(in srgb, var(--color-primary) 60%, transparent) !important;
+    --color-primary-alpha-70: color-mix(in srgb, var(--color-primary) 70%, transparent) !important;
+    --color-primary-alpha-80: color-mix(in srgb, var(--color-primary) 80%, transparent) !important;
+    --color-primary-alpha-90: color-mix(in srgb, var(--color-primary) 90%, transparent) !important;
+
+    --color-primary-hover: var(--color-primary-dark-1) !important;
+    --color-primary-active: var(--color-primary-dark-2) !important;
+  }
+</style>
