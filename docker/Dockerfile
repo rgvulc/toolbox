@@ -10,7 +10,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ###############################
 
 RUN apt-get update \
-&& apt-get install -y --no-install-recommends ca-certificates curl bash git zstd \
+&& apt-get install -y --no-install-recommends ca-certificates curl bash git zstd jq \
 && rm -rf /var/lib/apt/lists/*
 
 RUN useradd -m -s /bin/bash rgvulc
