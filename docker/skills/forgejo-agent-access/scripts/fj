@@ -1,0 +1,352 @@
+#!/usr/bin/env bash
+# fj — minimal Forgejo API client for agents.
+# Requires bash 4+, curl 7.58+, jq 1.6+.
+# Config: FORGEJO_URL (e.g. http://host.docker.internal:3000), FORGEJO_PAT.
+# Optional: FJ_PAGE_LIMIT (default 50), FJ_MAX_PAGES (default 20).
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: fj <command> [args...]
+
+Identity & notifications
+  whoami                                              Show the authenticated user
+  notifications [--all]                               List unread (or all) notifications
+  mark-read <thread_id>                               Mark one notification thread read
+
+Issues & pull requests
+  issues <owner/repo> [open|closed|all]               List issues and PRs
+  issue <owner/repo> <index>                          Issue/PR body, conversation comments, attachments
+  pr-view <owner/repo> <index>                        PR branches, merge status, reviews + inline comments
+  pr-diff <owner/repo> <index>                        Raw unified diff of a PR
+  pr <owner/repo> <head> <base> <title> [body|-]      Open a pull request
+
+Writing
+  comment <owner/repo> <index> <body|->               Post a comment ("-" reads stdin)
+  review <owner/repo> <index> <EVENT> [body|-] [comments.json]
+                                                      Submit a PR review. EVENT: APPROVED,
+                                                      REQUEST_CHANGES or COMMENT. comments.json:
+                                                      [{"path":"a.go","new_position":12,"body":"..."}]
+
+Attachments
+  attach <owner/repo> <comment_id> <file>             Upload a file to a comment
+  attach-issue <owner/repo> <index> <file>            Upload a file to an issue/PR body
+  download <attachment_url|uuid> <dest_path>          Download an attachment (won't overwrite)
+
+Other
+  api <METHOD> <path> [curl args...]                  Raw Forgejo API v1 call (path starts with /)
+  help                                                Show this help
+EOF
+}
+
+die() { echo "fj: $*" >&2; exit 1; }
+need() { [[ "$1" -ge "$2" ]] || die "usage: fj $3"; }
+chk_repo() { [[ "$1" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "invalid repo '$1' (expected owner/repo)"; }
+chk_num() { [[ "$1" =~ ^[0-9]+$ ]] || die "invalid $2 '$1' (expected a number)"; }
+
+init() {
+  : "${FORGEJO_URL:?FORGEJO_URL is required (e.g. http://host.docker.internal:3000)}"
+  : "${FORGEJO_PAT:?FORGEJO_PAT is required}"
+  FORGEJO_URL="${FORGEJO_URL%/}"
+  BASE_API="${FORGEJO_URL}/api/v1"
+  PAGE_LIMIT="${FJ_PAGE_LIMIT:-50}"
+  MAX_PAGES="${FJ_MAX_PAGES:-20}"
+  # All temp files live here and are removed on exit, including on errors.
+  WORK="$(mktemp -d)"
+  trap 'rm -rf "$WORK"' EXIT
+  # Token goes in a private curl config file (WORK is mode 700), so it never shows up in
+  # argv / ps, and stdin stays free for callers (e.g. `fj api ... --data-binary @-`).
+  CURLRC="${WORK}/curlrc"
+  (umask 077; printf 'header = "Authorization: token %s"\n' "$FORGEJO_PAT" > "$CURLRC")
+}
+
+fcurl() {
+  curl -sS --config "$CURLRC" "$@"
+}
+
+# api METHOD PATH [curl args...] -> body on stdout for 2xx; status + body on stderr and return 1 otherwise.
+api() {
+  local method="$1" path="$2" tmp code
+  shift 2
+  tmp="$(mktemp -p "$WORK")"
+  code="$(fcurl -o "$tmp" -w '%{http_code}' -X "$method" -H 'Accept: application/json' \
+    "$@" "${BASE_API}${path}")" || code="000"
+  if [[ ! "$code" =~ ^2[0-9][0-9]$ ]]; then
+    { echo "Forgejo API error (HTTP ${code}) on ${method} ${path}:"; cat "$tmp"; echo; } >&2
+    return 1
+  fi
+  cat "$tmp"
+}
+
+# api_json METHOD PATH < payload.json — sends JSON from stdin via a file (no argv size limit).
+api_json() {
+  local f
+  f="$(mktemp -p "$WORK")"
+  cat > "$f"
+  api "$1" "$2" -H 'Content-Type: application/json' --data-binary "@${f}"
+}
+
+# api_all PATH -> every page of a paginated list endpoint merged into one JSON array.
+# Stops at the first empty page (robust to servers that cap the page size below FJ_PAGE_LIMIT).
+api_all() {
+  local path="$1" sep="?" page=1 d f
+  [[ "$path" == *"?"* ]] && sep="&"
+  d="$(mktemp -d -p "$WORK")"
+  while :; do
+    f="${d}/$(printf '%05d' "$page").json"
+    api GET "${path}${sep}limit=${PAGE_LIMIT}&page=${page}" > "$f"
+    [[ "$(jq 'length' "$f")" -eq 0 ]] && break
+    if [[ "$page" -ge "$MAX_PAGES" ]]; then
+      echo "fj: warning: stopped after ${MAX_PAGES} pages; results are truncated" >&2
+      break
+    fi
+    page=$((page + 1))
+  done
+  jq -s 'add // []' "$d"/*.json
+}
+
+# body_file <text|-> -> path of a temp file holding the text (or stdin when "-").
+body_file() {
+  local f
+  f="$(mktemp -p "$WORK")"
+  if [[ "${1:-}" == "-" ]]; then cat > "$f"; else printf '%s' "${1:-}" > "$f"; fi
+  echo "$f"
+}
+
+# Quote a path for curl -F so ';' and ',' in file names are not parsed as options.
+curl_file_arg() {
+  local p="${1//\\/\\\\}"
+  p="${p//\"/\\\"}"
+  printf 'attachment=@"%s"' "$p"
+}
+
+ATTACH_JQ='[.assets[]? | {id: .id, name: .name, size: .size, url: .browser_download_url}]'
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+  help|-h|--help) usage; exit 0 ;;
+esac
+
+init
+
+case "$cmd" in
+  whoami)
+    api GET "/user" | jq '{id: .id, login: .login, email: .email, full_name: .full_name}'
+    ;;
+
+  notifications)
+    if [[ "${1:-}" == "--all" ]]; then q="all=true"; else q="status-types=unread"; fi
+    api_all "/notifications?${q}" | jq '[.[] | {
+      thread_id: .id,
+      unread: .unread,
+      repo: .repository.full_name,
+      type: .subject.type,
+      index: (((.subject.url // "") | capture("/(?:issues|pulls)/(?<n>[0-9]+)$")? | .n | tonumber) // null),
+      title: .subject.title,
+      state: .subject.state,
+      html_url: .subject.html_url,
+      latest_comment_id: (((.subject.latest_comment_url // "") | capture("/comments/(?<n>[0-9]+)$")? | .n | tonumber) // null),
+      latest_comment_url: .subject.latest_comment_html_url,
+      updated_at: .updated_at
+    }]'
+    ;;
+
+  mark-read)
+    need $# 1 "mark-read <thread_id>"
+    chk_num "$1" thread_id
+    api PATCH "/notifications/threads/$1?to-status=read" > /dev/null
+    jq -n --argjson id "$1" '{status: "ok", thread_id: $id}'
+    ;;
+
+  issues)
+    need $# 1 "issues <owner/repo> [open|closed|all]"
+    chk_repo "$1"
+    state="${2:-open}"
+    [[ "$state" =~ ^(open|closed|all)$ ]] || die "state must be open, closed or all"
+    api_all "/repos/$1/issues?state=${state}" | jq '[.[] | {
+      index: .number,
+      is_pr: (.pull_request != null),
+      state: .state,
+      title: .title,
+      author: .user.login,
+      assignees: [.assignees[]?.login],
+      labels: [.labels[]?.name],
+      comments: .comments,
+      updated_at: .updated_at
+    }]'
+    ;;
+
+  issue)
+    need $# 2 "issue <owner/repo> <index>"
+    chk_repo "$1"; chk_num "$2" index
+    api GET "/repos/$1/issues/$2" > "$WORK/issue.json"
+    # The comments endpoint is not paginated; it returns the whole thread.
+    api GET "/repos/$1/issues/$2/comments" > "$WORK/comments.json"
+    jq -n --slurpfile i "$WORK/issue.json" --slurpfile c "$WORK/comments.json" "
+      (\$i[0]) as \$i | (\$c[0]) as \$c | {
+        index: \$i.number,
+        is_pr: (\$i.pull_request != null),
+        state: \$i.state,
+        title: \$i.title,
+        author: \$i.user.login,
+        assignees: [\$i.assignees[]?.login],
+        labels: [\$i.labels[]?.name],
+        html_url: \$i.html_url,
+        body: \$i.body,
+        attachments: (\$i | ${ATTACH_JQ}),
+        comments: [\$c[] | {
+          id: .id,
+          author: .user.login,
+          created_at: .created_at,
+          updated_at: .updated_at,
+          body: .body,
+          attachments: (. | ${ATTACH_JQ})
+        }]
+      }"
+    ;;
+
+  pr-view)
+    need $# 2 "pr-view <owner/repo> <index>"
+    chk_repo "$1"; chk_num "$2" index
+    api GET "/repos/$1/pulls/$2" > "$WORK/pull.json"
+    api_all "/repos/$1/pulls/$2/reviews" > "$WORK/reviews.json"
+    : > "$WORK/review_comments.jsonl"
+    for rid in $(jq -r '.[] | select((.comments_count // 1) > 0) | .id' "$WORK/reviews.json"); do
+      api GET "/repos/$1/pulls/$2/reviews/${rid}/comments" \
+        | jq -c --argjson rid "$rid" '{rid: $rid, comments: .}' >> "$WORK/review_comments.jsonl"
+    done
+    jq -n --slurpfile p "$WORK/pull.json" --slurpfile r "$WORK/reviews.json" \
+      --slurpfile rc "$WORK/review_comments.jsonl" '
+      ($p[0]) as $p | ($r[0]) as $r |
+      ($rc | map({key: (.rid | tostring), value: .comments}) | from_entries) as $m | {
+        index: $p.number,
+        state: $p.state,
+        draft: ($p.draft // false),
+        merged: $p.merged,
+        mergeable: $p.mergeable,
+        title: $p.title,
+        author: $p.user.login,
+        html_url: $p.html_url,
+        head: {ref: $p.head.ref, sha: $p.head.sha, repo: $p.head.repo.full_name, clone_url: $p.head.repo.clone_url},
+        base: {ref: $p.base.ref, sha: $p.base.sha, repo: $p.base.repo.full_name},
+        requested_reviewers: [$p.requested_reviewers[]?.login],
+        reviews: [$r[] | {
+          id: .id,
+          author: .user.login,
+          state: .state,
+          body: .body,
+          submitted_at: .submitted_at,
+          stale: .stale,
+          dismissed: .dismissed,
+          commit_id: .commit_id,
+          comments: [($m[(.id | tostring)] // [])[] | {
+            id: .id,
+            author: .user.login,
+            path: .path,
+            new_line: .position,
+            old_line: .original_position,
+            diff_hunk: .diff_hunk,
+            body: .body,
+            resolved: (.resolver != null),
+            created_at: .created_at
+          }]
+        }]
+      }'
+    echo "fj: note: conversation comments are in 'fj issue $1 $2'" >&2
+    ;;
+
+  pr-diff)
+    need $# 2 "pr-diff <owner/repo> <index>"
+    chk_repo "$1"; chk_num "$2" index
+    api GET "/repos/$1/pulls/$2.diff" -H 'Accept: text/plain'
+    ;;
+
+  pr)
+    need $# 4 "pr <owner/repo> <head> <base> <title> [body|-]"
+    chk_repo "$1"
+    bf="$(body_file "${5:-}")"
+    jq -n --arg h "$2" --arg b "$3" --arg t "$4" --rawfile d "$bf" \
+      '{head: $h, base: $b, title: $t, body: $d}' \
+      | api_json POST "/repos/$1/pulls" | jq '{pr_number: .number, url: .html_url}'
+    ;;
+
+  comment)
+    need $# 3 "comment <owner/repo> <index> <body|->"
+    chk_repo "$1"; chk_num "$2" index
+    bf="$(body_file "$3")"
+    [[ -s "$bf" ]] || die "refusing to post an empty comment"
+    jq -n --rawfile b "$bf" '{body: $b}' \
+      | api_json POST "/repos/$1/issues/$2/comments" | jq '{comment_id: .id, url: .html_url}'
+    ;;
+
+  review)
+    need $# 3 "review <owner/repo> <index> <APPROVED|REQUEST_CHANGES|COMMENT> [body|-] [comments.json]"
+    chk_repo "$1"; chk_num "$2" index
+    event="$3"
+    [[ "$event" =~ ^(APPROVED|REQUEST_CHANGES|COMMENT)$ ]] || die "EVENT must be APPROVED, REQUEST_CHANGES or COMMENT"
+    bf="$(body_file "${4:-}")"
+    cf="${5:-/dev/null}"
+    [[ "$cf" == /dev/null || -f "$cf" ]] || die "comments file not found: $cf"
+    jq -n --rawfile b "$bf" --arg e "$event" --slurpfile c "$cf" '
+      ($c[0] // []) as $c |
+      if ($c | type) != "array" then error("comments.json must be a JSON array") else . end |
+      if any($c[]; (.path | type) != "string" or (.body | type) != "string"
+             or ((.new_position // .old_position) | type) != "number")
+      then error("each inline comment needs path, body, and new_position or old_position") else . end |
+      {body: $b, event: $e, comments: [$c[] | {path, body, new_position: (.new_position // 0), old_position: (.old_position // 0)}]}' \
+      > "$WORK/review.json"
+    api_json POST "/repos/$1/pulls/$2/reviews" < "$WORK/review.json" \
+      | jq '{review_id: .id, state: .state, url: .html_url}'
+    ;;
+
+  attach)
+    need $# 3 "attach <owner/repo> <comment_id> <file>"
+    chk_repo "$1"; chk_num "$2" comment_id
+    [[ -f "$3" ]] || die "file not found: $3"
+    api POST "/repos/$1/issues/comments/$2/assets" -F "$(curl_file_arg "$3")" \
+      | jq '{asset_id: .id, name: .name, size: .size, url: .browser_download_url}'
+    ;;
+
+  attach-issue)
+    need $# 3 "attach-issue <owner/repo> <index> <file>"
+    chk_repo "$1"; chk_num "$2" index
+    [[ -f "$3" ]] || die "file not found: $3"
+    api POST "/repos/$1/issues/$2/assets" -F "$(curl_file_arg "$3")" \
+      | jq '{asset_id: .id, name: .name, size: .size, url: .browser_download_url}'
+    ;;
+
+  download)
+    need $# 2 "download <attachment_url|uuid> <dest_path>"
+    src="$1" dest="$2"
+    # Always fetch from FORGEJO_URL, whatever host the URL names, so the token never goes
+    # elsewhere and a ROOT_URL that differs from FORGEJO_URL (e.g. in Docker) still works.
+    if [[ "$src" =~ /attachments/([0-9a-fA-F-]{36})/?$ ]]; then uuid="${BASH_REMATCH[1]}"
+    elif [[ "$src" =~ ^[0-9a-fA-F-]{36}$ ]]; then uuid="$src"
+    else die "expected an attachment URL ending in /attachments/<uuid>, or a bare uuid"; fi
+    [[ -e "$dest" ]] && die "refusing to overwrite existing path: $dest"
+    mkdir -p "$(dirname "$dest")"
+    tmp="$(mktemp -p "$WORK")"
+    meta="$(fcurl -L -o "$tmp" -w '%{http_code} %{url_effective} %{content_type}' \
+      "${FORGEJO_URL}/attachments/${uuid}")" || die "download failed (connection error)"
+    read -r code eff ctype <<<"$meta"
+    [[ "$code" =~ ^2[0-9][0-9]$ ]] || die "download failed (HTTP ${code})"
+    [[ "$eff" == */user/login* ]] && die "download was redirected to the login page; the token was not accepted"
+    mv "$tmp" "$dest"
+    jq -n --arg p "$dest" --argjson b "$(wc -c < "$dest")" --arg t "${ctype:-}" \
+      '{path: $p, bytes: $b, content_type: $t}'
+    ;;
+
+  api)
+    need $# 2 "api <METHOD> <path> [curl args...]"
+    [[ "$2" == /* ]] || die "path must start with / (e.g. /repos/owner/repo)"
+    api "$@"
+    ;;
+
+  *)
+    echo "fj: unknown command '${cmd}'" >&2
+    usage >&2
+    exit 1
+    ;;
+esac
