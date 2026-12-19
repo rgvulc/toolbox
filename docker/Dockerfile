@@ -27,6 +27,12 @@ ENV PATH="/home/rgvulc/.local/bin:${PATH}"
 
 FROM base AS claude
 RUN curl -fsSL https://claude.ai/install.sh | bash
+
+# Add skills
+RUN mkdir -p /home/rgvulc/.claude/skills
+COPY skills/ /home/rgvulc/.claude/skills/
+COPY skills/forgejo-agent-access/scripts/fj /usr/local/bin/fj
+
 WORKDIR /workspace
 ENTRYPOINT ["claude"]
 
@@ -34,6 +40,12 @@ ENTRYPOINT ["claude"]
 FROM base AS codex
 ENV CODEX_NON_INTERACTIVE=1
 RUN curl -fsSL https://chatgpt.com/codex/install.sh | sh
+
+# Add skills
+RUN curl -fsSL https://chatgpt.com/codex/install.sh | sh
+COPY skills/ /etc/codex/skills/
+COPY skills/forgejo-agent-access/scripts/fj /usr/local/bin/fj
+
 WORKDIR /workspace
 ENTRYPOINT ["codex"]
 
@@ -74,5 +86,11 @@ CMD ["--help"]
 
 FROM base AS antigravity
 RUN curl -fsSL https://antigravity.google/cli/install.sh | bash
+
+# Add skills
+RUN mkdir -p /home/rgvulc/.gemini/config/skills
+COPY skills/ /home/rgvulc/.gemini/config/skills/
+COPY skills/forgejo-agent-access/scripts/fj /usr/local/bin/fj
+
 WORKDIR /workspace
 ENTRYPOINT ["agy"]
